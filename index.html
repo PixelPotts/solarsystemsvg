@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Solar System — 1:1 Scale</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { background: #000; overflow: hidden; }
+        canvas { display: block; }
+        #ui {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            color: #fff;
+            font-family: 'Courier New', monospace;
+            font-size: 13px;
+            pointer-events: none;
+            user-select: none;
+        }
+        #ui .controls {
+            pointer-events: auto;
+            margin-top: 8px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 3px;
+        }
+        #ui button {
+            background: rgba(255,255,255,0.08);
+            border: 1px solid rgba(255,255,255,0.25);
+            color: #fff;
+            padding: 4px 10px;
+            cursor: pointer;
+            font-family: inherit;
+            font-size: 11px;
+            transition: background 0.15s;
+        }
+        #ui button:hover { background: rgba(255,255,255,0.2); }
+        #scale-info {
+            position: absolute;
+            bottom: 10px;
+            left: 10px;
+            color: rgba(255,255,255,0.5);
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+            user-select: none;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <div>Solar System — 1:1 Scale</div>
+        <div style="color:rgba(255,255,255,0.5)">Scroll: zoom | Drag: pan</div>
+        <div class="controls" id="planet-buttons"></div>
+    </div>
+    <div id="scale-info"></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+    <script>
+    (function() {
+        'use strict';
+
+        // ── Solar System Data ──────────────────────────────────
+        // All distances/sizes in AU. 1 AU = 149,597,870.7 km
+        const AU_KM = 149597870.7;
+
+        const bodies = [
+            { name: 'Sun',     orbitAU: 0,      radiusKm: 696340  },
+            { name: 'Mercury', orbitAU: 0.387,   radiusKm: 2440    },
+            { name: 'Venus',   orbitAU: 0.723,   radiusKm: 6052    },
+            { name: 'Earth',   orbitAU: 1.000,   radiusKm: 6371    },
+            { name: 'Mars',    orbitAU: 1.524,   radiusKm: 3390    },
+            { name: 'Jupiter', orbitAU: 5.203,   radiusKm: 69911   },
+            { name: 'Saturn',  orbitAU: 9.537,   radiusKm: 58232   },
+            { name: 'Uranus',  orbitAU: 19.191,  radiusKm: 25362   },
+            { name: 'Neptune', orbitAU: 30.069,  radiusKm: 24622   },
+        ];
+
+        bodies.forEach(b => { b.radiusAU = b.radiusKm / AU_KM; });
+
+        // ── Three.js Setup ─────────────────────────────────────
+        const scene = new THREE.Scene();
+
+        const VIEW_SIZE = 35; // initial half-height in AU
+        let zoom = 1;
+        let camX = 0, camY = 0;
+
+        const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+        camera.position.z = 0;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        function aspect() { return window.innerWidth / window.innerHeight; }
+        function halfView() { return VIEW_SIZE / zoom; }
+
+        function updateCamera() {
+            const hv = halfView();
+            const a = aspect();
+            camera.left   = camX - hv * a;
+            camera.right  = camX + hv * a;
+            camera.top    = camY + hv;
+            camera.bottom = camY - hv;
+            camera.updateProjectionMatrix();
+        }
+
+        // ── Orbit Rings ────────────────────────────────────────
+        function makeOrbit(radiusAU) {
+            const SEG = 512;
+            const pts = [];
+            for (let i = 0; i <= SEG; i++) {
+                const a = (i / SEG) * Math.PI * 2;
+                pts.push(new THREE.Vector3(Math.cos(a) * radiusAU, Math.sin(a) * radiusAU, 0));
+            }
+            const geom = new THREE.BufferGeometry().setFromPoints(pts);
+            const mat = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.2 });
+            return new THREE.Line(geom, mat);
+        }
+
+        // ── Planet Meshes ──────────────────────────────────────
+        function makePlanet(radiusAU) {
+            const geom = new THREE.CircleGeometry(radiusAU, 64);
+            const mat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+            return new THREE.Mesh(geom, mat);
+        }
+
+        const MIN_PX = 3; // minimum screen pixel radius for visibility
+        const planetEntries = [];
+
+        bodies.forEach(body => {
+            if (body.orbitAU > 0) scene.add(makeOrbit(body.orbitAU));
+
+            const mesh = makePlanet(body.radiusAU);
+            mesh.position.set(body.orbitAU, 0, 0);
+            scene.add(mesh);
+            planetEntries.push({ mesh, body, baseRadius: body.radiusAU });
+        });
+
+        // ── Labels (HTML overlays) ─────────────────────────────
+        const labelEls = [];
+        bodies.forEach(body => {
+            const el = document.createElement('div');
+            el.textContent = body.name;
+            el.style.cssText = 'position:absolute;color:rgba(255,255,255,0.7);font-family:Courier New,monospace;font-size:11px;pointer-events:none;white-space:nowrap;';
+            document.body.appendChild(el);
+            labelEls.push({ el, body });
+        });
+
+        function updateLabels() {
+            const hw = window.innerWidth / 2;
+            const hh = window.innerHeight / 2;
+            const hv = halfView();
+            const a = aspect();
+            const sx = window.innerWidth / (2 * hv * a);
+            const sy = window.innerHeight / (2 * hv);
+
+            labelEls.forEach(({ el, body }) => {
+                const px = hw + (body.orbitAU - camX) * sx;
+                const py = hh - (0 - camY) * sy;
+                el.style.left = (px + 6) + 'px';
+                el.style.top  = (py - 16) + 'px';
+                el.style.display = (px < -120 || px > window.innerWidth + 120 || py < -40 || py > window.innerHeight + 40) ? 'none' : 'block';
+            });
+        }
+
+        // ── Scale Info ─────────────────────────────────────────
+        function updateScaleInfo() {
+            const widthAU = halfView() * 2 * aspect();
+            const widthKm = widthAU * AU_KM;
+            let text;
+            if (widthKm > 1e9)       text = (widthKm / AU_KM).toFixed(1) + ' AU';
+            else if (widthKm > 1e6)  text = (widthKm / 1e6).toFixed(1) + ' million km';
+            else if (widthKm > 1e3)  text = (widthKm / 1e3).toFixed(0) + ',000 km';
+            else                     text = widthKm.toFixed(0) + ' km';
+            document.getElementById('scale-info').textContent = 'View width: ' + text;
+        }
+
+        // ── Minimum-Size Rendering ─────────────────────────────
+        function enforceMinSize() {
+            const hv = halfView();
+            const pxPerAU = window.innerHeight / (2 * hv);
+
+            planetEntries.forEach(({ mesh, baseRadius }) => {
+                const pxRadius = baseRadius * pxPerAU;
+                if (pxRadius < MIN_PX) {
+                    const scale = MIN_PX / pxRadius;
+                    mesh.scale.set(scale, scale, 1);
+                } else {
+                    mesh.scale.set(1, 1, 1);
+                }
+            });
+        }
+
+        // ── Mouse Controls ─────────────────────────────────────
+        let dragging = false;
+        let lastX = 0, lastY = 0;
+
+        renderer.domElement.addEventListener('mousedown', e => {
+            dragging = true;
+            lastX = e.clientX;
+            lastY = e.clientY;
+        });
+
+        window.addEventListener('mousemove', e => {
+            if (!dragging) return;
+            const dx = e.clientX - lastX;
+            const dy = e.clientY - lastY;
+            const hv = halfView();
+            const a = aspect();
+            camX -= dx / (window.innerWidth  / (2 * hv * a));
+            camY += dy / (window.innerHeight / (2 * hv));
+            lastX = e.clientX;
+            lastY = e.clientY;
+            refresh();
+        });
+
+        window.addEventListener('mouseup', () => { dragging = false; });
+
+        // Zoom centered on mouse pointer
+        renderer.domElement.addEventListener('wheel', e => {
+            e.preventDefault();
+            const rect = renderer.domElement.getBoundingClientRect();
+            const mx = (e.clientX - rect.left) / rect.width;   // 0..1
+            const my = (e.clientY - rect.top)  / rect.height;  // 0..1
+
+            const hv = halfView();
+            const a  = aspect();
+            const worldX = camX + (mx * 2 - 1) * hv * a;
+            const worldY = camY - (my * 2 - 1) * hv;
+
+            const factor = 1.12;
+            zoom *= (e.deltaY < 0) ? factor : (1 / factor);
+            zoom = Math.max(0.5, Math.min(zoom, 5e8));
+
+            const newHv = halfView();
+            camX = worldX - (mx * 2 - 1) * newHv * a;
+            camY = worldY + (my * 2 - 1) * newHv;
+
+            refresh();
+        }, { passive: false });
+
+        // ── Planet Navigation Buttons ──────────────────────────
+        const btnBox = document.getElementById('planet-buttons');
+
+        // "All" button to reset view
+        const allBtn = document.createElement('button');
+        allBtn.textContent = 'All';
+        allBtn.addEventListener('click', () => {
+            camX = 0; camY = 0; zoom = 1;
+            refresh();
+        });
+        btnBox.appendChild(allBtn);
+
+        bodies.forEach(body => {
+            const btn = document.createElement('button');
+            btn.textContent = body.name;
+            btn.addEventListener('click', () => {
+                camX = body.orbitAU;
+                camY = 0;
+                // Zoom so the body fills ~120px on screen
+                zoom = VIEW_SIZE / (body.radiusAU * 40);
+                zoom = Math.min(zoom, 5e8);
+                refresh();
+            });
+            btnBox.appendChild(btn);
+        });
+
+        // ── Resize ─────────────────────────────────────────────
+        window.addEventListener('resize', () => {
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            refresh();
+        });
+
+        // ── Refresh Helper ─────────────────────────────────────
+        function refresh() {
+            updateCamera();
+            updateLabels();
+            updateScaleInfo();
+        }
+
+        // ── Render Loop ────────────────────────────────────────
+        refresh();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            enforceMinSize();
+            renderer.render(scene, camera);
+        }
+        animate();
+    })();
+    </script>
+</body>
+</html>
